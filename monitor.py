@@ -1,11 +1,14 @@
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 
 API_KEY = os.environ.get("TOMTOM_API_KEY", "")
 TOPIC = os.environ.get("NTFY_TOPIC", "")
 PROBAR = os.environ.get("PROBAR", "") == "true"
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 BBOX = "-99.12,19.48,-98.68,20.35"   # lon_min, lat_min, lon_max, lat_max
 CATEGORIAS = {8}                      # 8 = carretera cerrada, 7 = carril cerrado
@@ -14,6 +17,23 @@ ARCHIVO = "estado.json"
 # Solo avisa si el cierre menciona alguna de estas palabras (en minusculas).
 # Agrega aqui el nombre de la carretera frente a tu fraccionamiento.
 PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85", "autopista", "carretera", "federal"]
+
+
+def notificar_telegram(titulo, mensaje):
+    if not TG_TOKEN or not TG_CHAT:
+        return
+    try:
+        cuerpo = json.dumps({
+            "chat_id": TG_CHAT,
+            "text": f"{titulo}\n{mensaje}"[:3500],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=cuerpo,
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(req, timeout=15).read()
+    except Exception as e:
+        print("Telegram fallo:", e)
 
 
 def notificar(titulo, mensaje, prioridad=3, tags=None):
@@ -25,12 +45,17 @@ def notificar(titulo, mensaje, prioridad=3, tags=None):
         "https://ntfy.sh/", data=cuerpo,
         headers={"Content-Type": "application/json"},
     )
-    urllib.request.urlopen(req, timeout=15).read()
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+    except urllib.error.HTTPError as e:
+        print("ntfy fallo:", e.code, e.read().decode("utf-8", "ignore")[:300])
+    except Exception as e:
+        print("ntfy fallo:", e)
+    notificar_telegram(titulo, mensaje)
 
 
 def consultar():
-    import urllib.error
-    campos = "{incidents{properties{id,iconCategory,from,to,roadNumbers,events{description}}}}"
+    campos = "{incidents{geometry{type,coordinates},properties{id,iconCategory,from,to,length,roadNumbers,events{description}}}}"
     q = urllib.parse.urlencode({
         "key": API_KEY, "bbox": BBOX, "fields": campos,
         "timeValidityFilter": "present",
@@ -72,6 +97,14 @@ def main():
         vias = ", ".join(p.get("roadNumbers") or [])
         texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
         if any(pal in texto.lower() for pal in PALABRAS):
+            largo = p.get("length")
+            if largo:
+                texto += f" (tramo de {int(largo)} m)"
+            punto = (inc.get("geometry") or {}).get("coordinates")
+            while isinstance(punto, list) and punto and isinstance(punto[0], list):
+                punto = punto[len(punto) // 2]
+            if isinstance(punto, list) and len(punto) >= 2:
+                texto += f"\nhttps://maps.google.com/?q={punto[1]},{punto[0]}"
             actuales[p["id"]] = texto
 
     if not estado.get("inicializado"):
