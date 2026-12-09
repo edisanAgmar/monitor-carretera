@@ -25,15 +25,19 @@ def notificar(titulo, mensaje, prioridad=3, tags=None):
 
 
 def consultar():
-    campos = ("{incidents{properties{id,iconCategory,from,to,roadNumbers,"
-              "events{description}}}}")
+    import urllib.error
+    campos = "{incidents{properties{id,iconCategory,from,to,roadNumbers,events{description}}}}"
     q = urllib.parse.urlencode({
         "key": API_KEY, "bbox": BBOX, "fields": campos,
-        "language": "es-MX", "timeValidityFilter": "present",
+        "timeValidityFilter": "present",
     })
     url = f"https://api.tomtom.com/traffic/services/5/incidentDetails?{q}"
-    with urllib.request.urlopen(url, timeout=25) as r:
-        return json.load(r).get("incidents", [])
+    try:
+        with urllib.request.urlopen(url, timeout=25) as r:
+            return json.load(r).get("incidents", [])
+    except urllib.error.HTTPError as e:
+        print("TomTom respondio:", e.code, e.read().decode("utf-8", "ignore")[:500])
+        raise
 
 
 def cargar():
