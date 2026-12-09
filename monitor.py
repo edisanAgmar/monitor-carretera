@@ -7,9 +7,13 @@ API_KEY = os.environ.get("TOMTOM_API_KEY", "")
 TOPIC = os.environ.get("NTFY_TOPIC", "")
 PROBAR = os.environ.get("PROBAR", "") == "true"
 
-BBOX = "-99.12,19.48,-98.68,20.15"   # lon_min, lat_min, lon_max, lat_max
+BBOX = "-99.12,19.48,-98.68,20.35"   # lon_min, lat_min, lon_max, lat_max
 CATEGORIAS = {8}                      # 8 = carretera cerrada, 7 = carril cerrado
 ARCHIVO = "estado.json"
+
+# Solo avisa si el cierre menciona alguna de estas palabras (en minusculas).
+# Agrega aqui el nombre de la carretera frente a tu fraccionamiento.
+PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85", "autopista", "carretera", "federal"]
 
 
 def notificar(titulo, mensaje, prioridad=3, tags=None):
@@ -56,7 +60,8 @@ def main():
         notificar("✅ Prueba", "El monitor de carretera funciona.")
 
     estado = cargar()
-    previos = estado.get("cierres", {})
+    previos = {k: v for k, v in estado.get("cierres", {}).items()
+               if any(pal in v.lower() for pal in PALABRAS)}
 
     actuales = {}
     for inc in consultar():
@@ -65,13 +70,16 @@ def main():
             continue
         eventos = ", ".join(e.get("description", "") for e in p.get("events", []))
         vias = ", ".join(p.get("roadNumbers") or [])
-        actuales[p["id"]] = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
+        texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
+        if any(pal in texto.lower() for pal in PALABRAS):
+            actuales[p["id"]] = texto
 
     if not estado.get("inicializado"):
-        if actuales:
-            lista = list(actuales.values())
-            texto = f"{len(lista)} cierres activos en la zona. Primeros 5:\n" + "\n".join(l[:200] for l in lista[:5])
-            notificar("🚧 Cierres activos", texto, 3, ["construction"])
+        lista = list(actuales.values())
+        texto = f"Monitor activo. {len(lista)} cierres en tus vias."
+        if lista:
+            texto += "\n" + "\n".join(l[:200] for l in lista[:5])
+        notificar("🚧 Monitor iniciado", texto, 3, ["construction"])
     else:
         for iid, desc in actuales.items():
             if iid not in previos:
