@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: monitor-carretera
@@ -28,6 +29,8 @@ jobs:
         env:
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PROBAR: ${{ inputs.probar }}
         run: python3 monitor.py
 
@@ -37,3 +40,17 @@ jobs:
           git config user.email "bot@users.noreply.github.com"
           git add estado.json 2>/dev/null || true
           git diff --cached --quiet || (git commit -m "actualizar estado" && git push)
+
+      - name: Mantener activo
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mes=$(date -u +%Y-%m)
+          if [ "$(cat actividad.txt 2>/dev/null)" != "$mes" ]; then
+            echo "$mes" > actividad.txt
+            git add actividad.txt
+            git commit -m "mantener activo $mes"
+            git push
+          fi
+          gh workflow enable carretera.yml
