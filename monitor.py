@@ -14,7 +14,7 @@ ARCHIVO = "estado.json"
 
 def notificar(titulo, mensaje, prioridad=3, tags=None):
     cuerpo = json.dumps({
-        "topic": TOPIC, "title": titulo, "message": mensaje,
+        "topic": TOPIC, "title": titulo, "message": mensaje[:1500],
         "priority": prioridad, "tags": tags or [],
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -69,7 +69,9 @@ def main():
 
     if not estado.get("inicializado"):
         if actuales:
-            notificar("🚧 Cierres activos", "\n".join(actuales.values()), 3, ["construction"])
+            lista = list(actuales.values())
+            texto = f"{len(lista)} cierres activos en la zona. Primeros 5:\n" + "\n".join(l[:200] for l in lista[:5])
+            notificar("🚧 Cierres activos", texto, 3, ["construction"])
     else:
         for iid, desc in actuales.items():
             if iid not in previos:
