@@ -16,7 +16,14 @@ ARCHIVO = "estado.json"
 
 # Solo avisa si el cierre menciona alguna de estas palabras (en minusculas).
 # Agrega aqui el nombre de la carretera frente a tu fraccionamiento.
-PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85", "autopista", "carretera", "federal"]
+PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85"]
+# Si una calle que NO te interesa se cuela, agrega aqui parte de su nombre.
+EXCLUIR = []
+
+
+def coincide(texto):
+    t = texto.lower()
+    return any(p in t for p in PALABRAS) and not any(x in t for x in EXCLUIR)
 
 
 def notificar_telegram(titulo, mensaje):
@@ -39,7 +46,7 @@ def notificar_telegram(titulo, mensaje):
 def notificar(titulo, mensaje, prioridad=3, tags=None):
     cuerpo = json.dumps({
         "topic": TOPIC, "title": titulo, "message": mensaje[:1500],
-        "priority": prioridad, "tags": tags or [],
+        "priority": prioridad,
     }).encode("utf-8")
     req = urllib.request.Request(
         "https://ntfy.sh/", data=cuerpo,
@@ -85,8 +92,7 @@ def main():
         notificar("✅ Prueba", "El monitor de carretera funciona.")
 
     estado = cargar()
-    previos = {k: v for k, v in estado.get("cierres", {}).items()
-               if any(pal in v.lower() for pal in PALABRAS)}
+    previos = {k: v for k, v in estado.get("cierres", {}).items() if coincide(v)}
 
     actuales = {}
     for inc in consultar():
@@ -96,7 +102,7 @@ def main():
         eventos = ", ".join(e.get("description", "") for e in p.get("events", []))
         vias = ", ".join(p.get("roadNumbers") or [])
         texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
-        if any(pal in texto.lower() for pal in PALABRAS):
+        if coincide(texto):
             largo = p.get("length")
             if largo:
                 texto += f" (tramo de {int(largo)} m)"
