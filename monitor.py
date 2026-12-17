@@ -18,7 +18,7 @@ ARCHIVO = "estado.json"
 # Agrega aqui el nombre de la carretera frente a tu fraccionamiento.
 PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85"]
 # Si una calle que NO te interesa se cuela, agrega aqui parte de su nombre.
-EXCLUIR = []
+EXCLUIR = ["miguel hidalgo"]
 
 
 def coincide(texto):
