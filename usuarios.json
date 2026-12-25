@@ -3,7 +3,7 @@
     {
       "nombre": "Yo",
       "topic_ntfy": "cambia_esto_por_tu_topic",
-      "salida": "06:30",
+      "salida": "05:10",
       "avisar_antes_min": 30,
       "origen": "20.1222,-98.7361",
       "destino": "19.4326,-99.1332"
