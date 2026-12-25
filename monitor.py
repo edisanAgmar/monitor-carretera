@@ -10,8 +10,12 @@ PROBAR = os.environ.get("PROBAR", "") == "true"
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-BBOX = "-99.12,19.48,-98.68,20.35"   # lon_min, lat_min, lon_max, lat_max
+# MODIFICADO: bbox más estrecho, franja alrededor de la autopista México-Pachuca
+# Antes: "-99.12,19.48,-98.68,20.35" (cubría toda CDMX + Hidalgo)
+BBOX = "-99.15,19.45,-98.70,20.15"
+
 CATEGORIAS = {8}                      # 8 = carretera cerrada, 7 = carril cerrado
+CATEGORIAS_VIA = {"motorway", "trunk"}  # NUEVO: solo autopista y carretera principal
 ARCHIVO = "estado.json"
 
 # Solo avisa si el cierre menciona alguna de estas palabras (en minusculas).
@@ -21,9 +25,16 @@ PALABRAS = ["pachuca", "actopan", "laredo", "85d", "mex 85"]
 EXCLUIR = ["miguel hidalgo"]
 
 
-def coincide(texto):
-    t = texto.lower()
-    return any(p in t for p in PALABRAS) and not any(x in t for x in EXCLUIR)
+def coincide(inc):
+    """NUEVO: recibe el incidente completo, no solo el texto.
+    Prioriza roadNumbers (MEX 85D / MEX 85) sobre palabras clave."""
+    p = inc.get("properties", {})
+    vias = " ".join(p.get("roadNumbers") or []).lower()
+    texto = f"{vias} {p.get('from', '')} {p.get('to', '')}".lower()
+    # La autopista México-Pachuca es MEX 85D (cuota) o MEX 85 (libre)
+    if "85d" in vias or "85" in vias:
+        return True
+    return any(pal in texto for pal in PALABRAS) and not any(x in texto for x in EXCLUIR)
 
 
 def notificar_telegram(titulo, mensaje):
@@ -62,7 +73,8 @@ def notificar(titulo, mensaje, prioridad=3, tags=None):
 
 
 def consultar():
-    campos = "{incidents{geometry{type,coordinates},properties{id,iconCategory,from,to,length,roadNumbers,events{description}}}}"
+    # MODIFICADO: se agregó roadCategory a fields
+    campos = "{incidents{geometry{type,coordinates},properties{id,iconCategory,from,to,length,roadNumbers,roadCategory,events{description}}}}"
     q = urllib.parse.urlencode({
         "key": API_KEY, "bbox": BBOX, "fields": campos,
         "timeValidityFilter": "present",
@@ -99,19 +111,24 @@ def main():
         p = inc.get("properties", {})
         if p.get("iconCategory") not in CATEGORIAS:
             continue
+        # NUEVO: filtrar por tipo de vía (solo autopista y carretera principal)
+        if p.get("roadCategory") not in CATEGORIAS_VIA:
+            continue
+        # MODIFICADO: coincide() ahora recibe el incidente completo
+        if not coincide(inc):
+            continue
         eventos = ", ".join(e.get("description", "") for e in p.get("events", []))
         vias = ", ".join(p.get("roadNumbers") or [])
         texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
-        if coincide(texto):
-            largo = p.get("length")
-            if largo:
-                texto += f" (tramo de {int(largo)} m)"
-            punto = (inc.get("geometry") or {}).get("coordinates")
-            while isinstance(punto, list) and punto and isinstance(punto[0], list):
-                punto = punto[len(punto) // 2]
-            if isinstance(punto, list) and len(punto) >= 2:
-                texto += f"\nhttps://maps.google.com/?q={punto[1]},{punto[0]}"
-            actuales[p["id"]] = texto
+        largo = p.get("length")
+        if largo:
+            texto += f" (tramo de {int(largo)} m)"
+        punto = (inc.get("geometry") or {}).get("coordinates")
+        while isinstance(punto, list) and punto and isinstance(punto[0], list):
+            punto = punto[len(punto) // 2]
+        if isinstance(punto, list) and len(punto) >= 2:
+            texto += f"\nhttps://maps.google.com/?q={punto[1]},{punto[0]}"
+        actuales[p["id"]] = texto
 
     if not estado.get("inicializado"):
         lista = list(actuales.values())
