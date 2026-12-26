@@ -6,28 +6,25 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 API_KEY = os.environ.get("TOMTOM_API_KEY", "")
+DEEPSEEK_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 TOPIC = os.environ.get("NTFY_TOPIC", "")
 PROBAR = os.environ.get("PROBAR", "") == "true"
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# Franja alrededor del corredor
+# Franja alrededor del corredor México-Pachuca
 BBOX = "-99.15,19.45,-98.70,20.15"
 
-CATEGORIAS = {8, 7}   # 8 = carretera cerrada, 7 = carril cerrado
+CATEGORIAS = {8, 7}
 ARCHIVO = "estado.json"
 ARCHIVO_USUARIOS = "usuarios.json"
 ARCHIVO_EXCLUIR = "excluir.json"
+ARCHIVO_REPORTE = "reporte.json"
 
-# Zona horaria de México Centro (UTC-6)
 TZ = timezone(timedelta(hours=-6))
 
-# ============ CONFIGURACIÓN DE FILTROS ============
-
-# Números de carretera que SÍ te interesan (MEX 85D / MEX 85)
 VIAS_INTERES = ["85d", "85", "mex 85", "mex 85d"]
 
-# Palabras clave que indican que el incidente es en tu corredor
 PALABRAS = [
     "pachuca",
     "actopan",
@@ -39,7 +36,6 @@ PALABRAS = [
     "85d",
 ]
 
-# Lista por defecto si excluir.json no existe o falla
 EXCLUIR_DEFAULT = [
     "miguel hidalgo",
     "tepojaco",
@@ -53,11 +49,8 @@ EXCLUIR_DEFAULT = [
     "cydecsa",
 ]
 
-# =================================================
-
 
 def cargar_excluir():
-    """Lee la lista de exclusión desde excluir.json."""
     try:
         with open(ARCHIVO_EXCLUIR, encoding="utf-8") as f:
             data = json.load(f)
@@ -73,25 +66,20 @@ EXCLUIR = cargar_excluir()
 
 
 def coincide(inc):
-    """Recibe el incidente completo de TomTom."""
     p = inc.get("properties", {})
     vias = " ".join(p.get("roadNumbers") or []).lower()
     texto = f"{vias} {p.get('from', '')} {p.get('to', '')}".lower()
     eventos = " ".join(e.get("description", "") for e in p.get("events", [])).lower()
     todo = f"{texto} {eventos}"
 
-    # Primero: si está en la lista de exclusión, fuera
     if any(x in todo for x in EXCLUIR):
         return False
-    # Después: si el número de carretera coincide
     if any(v in vias for v in VIAS_INTERES):
         return True
-    # Finalmente: palabras clave
     return any(pal in todo for pal in PALABRAS)
 
 
 def coincide_texto(texto):
-    """Para los cierres ya guardados en estado.json (strings)."""
     t = texto.lower()
     if any(x in t for x in EXCLUIR):
         return False
@@ -183,7 +171,6 @@ def calcular_viaje(origen, destino, hora_salida):
         salida += timedelta(days=1)
 
     depart_at = salida.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
     q = urllib.parse.urlencode({
         "key": API_KEY,
         "departAt": depart_at,
@@ -203,21 +190,77 @@ def calcular_viaje(origen, destino, hora_salida):
             "retraso_min": round(retraso_seg / 60),
             "llega": salida + timedelta(seconds=tiempo_seg),
         }
-    except urllib.error.HTTPError as e:
-        print("Routing fallo:", e.code, e.read().decode("utf-8", "ignore")[:500])
-        return None
     except Exception as e:
         print("Routing fallo:", e)
         return None
 
 
+def mapa_estatico(lat, lon, zoom=12):
+    """Genera URL de imagen estática de TomTom centrada en el incidente."""
+    q = urllib.parse.urlencode({
+        "key": API_KEY,
+        "center": f"{lat},{lon}",
+        "zoom": zoom,
+        "width": 600,
+        "height": 300,
+        "layer": "basic",
+        "style": "main",
+        "format": "png",
+    })
+    return f"https://api.tomtom.com/map/1/staticimage?{q}"
+
+
+def resumen_con_ia(actuales, viajes):
+    """Usa DeepSeek para redactar un resumen humano; si falla, usa texto automático."""
+    lista_txt = "\n".join(f"- {v}" for v in list(actuales.values())[:5]) or "- Sin cierres activos"
+    viajes_txt = "\n".join(
+        f"- {v['nombre']}: salida {v['salida']}, llega {v['llega']} ({v['tiempo_min']} min, retraso {v['retraso_min']} min)"
+        for v in viajes
+    ) or "- Sin viajes configurados"
+
+    if DEEPSEEK_KEY:
+        prompt = (
+            "Eres un asistente de tráfico para la autopista México-Pachuca. "
+            "Con estos datos reales, escribe un resumen de máximo 3 frases en español, "
+            "directo y útil para alguien que va a viajar hoy. Menciona si hay bloqueos, "
+            "el retraso estimado y una recomendación breve. No inventes datos.\n\n"
+            f"INCIDENTES:\n{lista_txt}\n\nVIAJES:\n{viajes_txt}"
+        )
+        cuerpo = json.dumps({
+            "model": "deepseek-chat",
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
+            "max_tokens": 180,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.deepseek.com/chat/completions",
+            data=cuerpo,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {DEEPSEEK_KEY}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                data = json.load(r)
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            print("DeepSeek fallo, usando resumen automático:", e)
+
+    # Respaldo automático
+    if not actuales:
+        return "Sin cierres reportados en tu corredor. El tráfico se ve normal."
+    return f"Se detectaron {len(actuales)} incidentes en la México-Pachuca. Revisa los detalles abajo."
+
+
 def revisar_viajes(estado):
     usuarios = cargar_usuarios()
     if not usuarios:
-        return
+        return []
 
     ahora = datetime.now(TZ)
     avisos_enviados = estado.get("avisos", {})
+    viajes_reporte = []
 
     for u in usuarios:
         hh, mm = map(int, u["salida"].split(":"))
@@ -228,12 +271,20 @@ def revisar_viajes(estado):
         minutos_antes = (salida - ahora).total_seconds() / 60
         avisar_antes = u.get("avisar_antes_min", 30)
 
-        if avisar_antes - 10 <= minutos_antes <= avisar_antes + 5:
+        res = calcular_viaje(u["origen"], u["destino"], u["salida"])
+        if res:
+            viajes_reporte.append({
+                "nombre": u["nombre"],
+                "salida": u["salida"],
+                "llega": res["llega"].strftime("%H:%M"),
+                "tiempo_min": res["tiempo_min"],
+                "retraso_min": res["retraso_min"],
+            })
+
+        if avisar_antes - 15 <= minutos_antes <= avisar_antes + 10:
             clave = f"{u['nombre']}_{salida.strftime('%Y-%m-%d')}"
             if clave in avisos_enviados:
                 continue
-
-            res = calcular_viaje(u["origen"], u["destino"], u["salida"])
             if not res:
                 continue
 
@@ -249,6 +300,7 @@ def revisar_viajes(estado):
             avisos_enviados[clave] = True
 
     estado["avisos"] = avisos_enviados
+    return viajes_reporte
 
 
 def main():
@@ -262,6 +314,8 @@ def main():
     previos = {k: v for k, v in estado.get("cierres", {}).items() if coincide_texto(v)}
 
     actuales = {}
+    incidentes_reporte = []
+
     for inc in consultar():
         p = inc.get("properties", {})
         if p.get("iconCategory") not in CATEGORIAS:
@@ -272,7 +326,6 @@ def main():
         eventos = ", ".join(e.get("description", "") for e in p.get("events", []))
         vias = ", ".join(p.get("roadNumbers") or [])
         texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
-
         largo = p.get("length")
         if largo:
             texto += f" (tramo de {int(largo)} m)"
@@ -280,10 +333,24 @@ def main():
         punto = (inc.get("geometry") or {}).get("coordinates")
         while isinstance(punto, list) and punto and isinstance(punto[0], list):
             punto = punto[len(punto) // 2]
+
+        lat = lon = None
+        mapa_url = gmaps_url = ""
         if isinstance(punto, list) and len(punto) >= 2:
-            texto += f"\nhttps://maps.google.com/?q={punto[1]},{punto[0]}"
+            lon, lat = punto[0], punto[1]
+            mapa_url = mapa_estatico(lat, lon)
+            gmaps_url = f"https://maps.google.com/?q={lat},{lon}"
 
         actuales[p["id"]] = texto
+        incidentes_reporte.append({
+            "titulo": f"{vias or 'MEX 85D'} · {p.get('from', '?')} → {p.get('to', '?')}",
+            "descripcion": eventos or "Incidente reportado",
+            "largo_m": int(largo) if largo else 0,
+            "lat": lat,
+            "lon": lon,
+            "mapa_url": mapa_url,
+            "gmaps_url": gmaps_url,
+        })
 
     if not estado.get("inicializado"):
         lista = list(actuales.values())
@@ -299,7 +366,27 @@ def main():
             if iid not in actuales:
                 notificar("✅ Reabierto", desc, 3, ["white_check_mark"])
 
-    revisar_viajes(estado)
+    viajes_reporte = revisar_viajes(estado)
+    resumen = resumen_con_ia(actuales, viajes_reporte)
+
+    # Calcular estado general
+    max_retraso = max((v["retraso_min"] for v in viajes_reporte), default=0)
+    if max_retraso >= 20 or len(actuales) >= 3:
+        estado_gral = "bloqueado"
+    elif max_retraso >= 8 or len(actuales) > 0:
+        estado_gral = "lento"
+    else:
+        estado_gral = "normal"
+
+    reporte = {
+        "actualizado": datetime.now(TZ).strftime("%Y-%m-%d %H:%M"),
+        "estado": estado_gral,
+        "resumen_ia": resumen,
+        "incidentes": incidentes_reporte,
+        "viajes": viajes_reporte,
+    }
+    with open(ARCHIVO_REPORTE, "w", encoding="utf-8") as f:
+        json.dump(reporte, f, ensure_ascii=False, indent=1)
 
     nuevo = {
         "inicializado": True,
@@ -309,7 +396,8 @@ def main():
     if nuevo != estado:
         with open(ARCHIVO, "w", encoding="utf-8") as f:
             json.dump(nuevo, f, ensure_ascii=False, indent=1)
-    print(f"Cierres activos: {len(actuales)}")
+
+    print(f"Cierres activos: {len(actuales)} | Estado: {estado_gral}")
 
 
 if __name__ == "__main__":
