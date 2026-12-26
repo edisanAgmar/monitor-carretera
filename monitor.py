@@ -11,21 +11,22 @@ PROBAR = os.environ.get("PROBAR", "") == "true"
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# Franja estrecha alrededor de la autopista México-Pachuca
+# Franja alrededor de la autopista México-Pachuca
 BBOX = "-99.15,19.45,-98.70,20.15"
 
-CATEGORIAS = {8}                      # 8 = carretera cerrada, 7 = carril cerrado
-CATEGORIAS_VIA = {"motorway", "trunk"}  # Solo autopista y carretera principal
+CATEGORIAS = {8, 7}   # 8 = carretera cerrada, 7 = carril cerrado
 ARCHIVO = "estado.json"
-ARCHIVO_USUARIOS = "usuarios.json"    # NUEVO (routing)
+ARCHIVO_USUARIOS = "usuarios.json"
 
-# Zona horaria de México Centro
+# Zona horaria de México Centro (UTC-6)
 TZ = timezone(timedelta(hours=-6))
 
 # ============ CONFIGURACIÓN DE FILTROS ============
 
+# Números de carretera que SÍ te interesan (MEX 85D / MEX 85)
 VIAS_INTERES = ["85d", "85", "mex 85", "mex 85d"]
 
+# Palabras clave que indican que el incidente es en tu corredor
 PALABRAS = [
     "pachuca",
     "actopan",
@@ -33,8 +34,11 @@ PALABRAS = [
     "colonia santa julia",
     "indios verdes",
     "autopista méxico-pachuca",
+    "mex 85",
+    "85d",
 ]
 
+# Calles/zonas que NO te interesan (falsos positivos que vayas detectando)
 EXCLUIR = [
     "miguel hidalgo",
 ]
@@ -43,15 +47,22 @@ EXCLUIR = [
 
 
 def coincide(inc):
+    """Recibe el incidente completo de TomTom."""
     p = inc.get("properties", {})
     vias = " ".join(p.get("roadNumbers") or []).lower()
     texto = f"{vias} {p.get('from', '')} {p.get('to', '')}".lower()
+    eventos = " ".join(e.get("description", "") for e in p.get("events", [])).lower()
+    todo = f"{texto} {eventos}"
+
+    if any(x in todo for x in EXCLUIR):
+        return False
     if any(v in vias for v in VIAS_INTERES):
         return True
-    return any(pal in texto for pal in PALABRAS) and not any(x in texto for x in EXCLUIR)
+    return any(pal in todo for pal in PALABRAS)
 
 
 def coincide_texto(texto):
+    """Para los cierres ya guardados en estado.json (strings)."""
     t = texto.lower()
     return any(p in t for p in PALABRAS) and not any(x in t for x in EXCLUIR)
 
@@ -65,7 +76,8 @@ def notificar_telegram(titulo, mensaje):
             "text": f"{titulo}\n{mensaje}"[:3500],
         }).encode("utf-8")
         req = urllib.request.Request(
-            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=cuerpo,
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            data=cuerpo,
             headers={"Content-Type": "application/json"},
         )
         urllib.request.urlopen(req, timeout=15).read()
@@ -73,13 +85,16 @@ def notificar_telegram(titulo, mensaje):
         print("Telegram fallo:", e)
 
 
-def notificar(titulo, mensaje, prioridad=3, tags=None):
+def enviar_ntfy(topic, titulo, mensaje, prioridad=3, tags=None):
     cuerpo = json.dumps({
-        "topic": TOPIC, "title": titulo, "message": mensaje[:1500],
+        "topic": topic,
+        "title": titulo,
+        "message": mensaje[:1500],
         "priority": prioridad,
     }).encode("utf-8")
     req = urllib.request.Request(
-        "https://ntfy.sh/", data=cuerpo,
+        "https://ntfy.sh/",
+        data=cuerpo,
         headers={"Content-Type": "application/json"},
     )
     try:
@@ -88,13 +103,20 @@ def notificar(titulo, mensaje, prioridad=3, tags=None):
         print("ntfy fallo:", e.code, e.read().decode("utf-8", "ignore")[:300])
     except Exception as e:
         print("ntfy fallo:", e)
+
+
+def notificar(titulo, mensaje, prioridad=3, tags=None):
+    enviar_ntfy(TOPIC, titulo, mensaje, prioridad, tags)
     notificar_telegram(titulo, mensaje)
 
 
 def consultar():
-    campos = "{incidents{geometry{type,coordinates},properties{id,iconCategory,from,to,length,roadNumbers,roadCategory,events{description}}}}"
+    campos = "{incidents{geometry{type,coordinates},properties{id,iconCategory,from,to,length,roadNumbers,events{description}}}}"
     q = urllib.parse.urlencode({
-        "key": API_KEY, "bbox": BBOX, "fields": campos,
+        "key": API_KEY,
+        "bbox": BBOX,
+        "fields": campos,
+        "categoryFilter": "8,7",
         "timeValidityFilter": "present",
     })
     url = f"https://api.tomtom.com/traffic/services/5/incidentDetails?{q}"
@@ -111,11 +133,10 @@ def cargar():
         with open(ARCHIVO, encoding="utf-8") as f:
             return json.load(f)
     except Exception:
-        return {"inicializado": False, "cierres": {}}
+        return {"inicializado": False, "cierres": {}, "avisos": {}}
 
 
 def cargar_usuarios():
-    """NUEVO (routing): carga la lista de usuarios desde usuarios.json"""
     try:
         with open(ARCHIVO_USUARIOS, encoding="utf-8") as f:
             return json.load(f).get("usuarios", [])
@@ -124,14 +145,12 @@ def cargar_usuarios():
 
 
 def calcular_viaje(origen, destino, hora_salida):
-    """NUEVO (routing): calcula tiempo de viaje para una hora de salida futura."""
     ahora = datetime.now(TZ)
     hh, mm = map(int, hora_salida.split(":"))
     salida = ahora.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if salida <= ahora:
         salida += timedelta(days=1)
 
-    # TomTom espera departAt en formato ISO 8601 UTC
     depart_at = salida.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     q = urllib.parse.urlencode({
@@ -162,7 +181,6 @@ def calcular_viaje(origen, destino, hora_salida):
 
 
 def revisar_viajes(estado):
-    """NUEVO (routing): revisa si algún usuario está a punto de salir y le avisa."""
     usuarios = cargar_usuarios()
     if not usuarios:
         return
@@ -179,8 +197,7 @@ def revisar_viajes(estado):
         minutos_antes = (salida - ahora).total_seconds() / 60
         avisar_antes = u.get("avisar_antes_min", 30)
 
-        # Ventana de aviso: entre avisar_antes y avisar_antes - 5 minutos
-        if avisar_antes - 5 <= minutos_antes <= avisar_antes:
+        if avisar_antes - 10 <= minutos_antes <= avisar_antes + 5:
             clave = f"{u['nombre']}_{salida.strftime('%Y-%m-%d')}"
             if clave in avisos_enviados:
                 continue
@@ -191,27 +208,14 @@ def revisar_viajes(estado):
 
             hora_llegada = res["llega"].strftime("%H:%M")
             mensaje = (
-                f"Salida {u['salida']} → Llegada {hora_llegada}\n"
-                f"Tiempo estimado: {res['tiempo_min']} min\n"
+                f"Salida: {u['salida']} → Llegada estimada: {hora_llegada}\n"
+                f"Tiempo de viaje: {res['tiempo_min']} min\n"
                 f"Retraso por tráfico: {res['retraso_min']} min"
             )
-            # Enviar al topic del usuario si lo tiene, si no al general
             topic_usuario = u.get("topic_ntfy") or TOPIC
-            cuerpo = json.dumps({
-                "topic": topic_usuario,
-                "title": f"🚗 {u['nombre']}: hora de salir",
-                "message": mensaje,
-                "priority": 4,
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://ntfy.sh/", data=cuerpo,
-                headers={"Content-Type": "application/json"},
-            )
-            try:
-                urllib.request.urlopen(req, timeout=15).read()
-                avisos_enviados[clave] = True
-            except Exception as e:
-                print("ntfy aviso fallo:", e)
+            enviar_ntfy(topic_usuario, f"🚗 {u['nombre']}: hora de salir", mensaje, 4)
+            notificar_telegram(f"🚗 {u['nombre']}: hora de salir", mensaje)
+            avisos_enviados[clave] = True
 
     estado["avisos"] = avisos_enviados
 
@@ -231,26 +235,28 @@ def main():
         p = inc.get("properties", {})
         if p.get("iconCategory") not in CATEGORIAS:
             continue
-        if p.get("roadCategory") not in CATEGORIAS_VIA:
-            continue
         if not coincide(inc):
             continue
+
         eventos = ", ".join(e.get("description", "") for e in p.get("events", []))
         vias = ", ".join(p.get("roadNumbers") or [])
         texto = f"{vias} {p.get('from', '?')} → {p.get('to', '?')}. {eventos}".strip()
+
         largo = p.get("length")
         if largo:
             texto += f" (tramo de {int(largo)} m)"
+
         punto = (inc.get("geometry") or {}).get("coordinates")
         while isinstance(punto, list) and punto and isinstance(punto[0], list):
             punto = punto[len(punto) // 2]
         if isinstance(punto, list) and len(punto) >= 2:
             texto += f"\nhttps://maps.google.com/?q={punto[1]},{punto[0]}"
+
         actuales[p["id"]] = texto
 
     if not estado.get("inicializado"):
         lista = list(actuales.values())
-        texto = f"Monitor activo. {len(lista)} cierres en tus vias."
+        texto = f"Monitor activo. {len(lista)} cierres en tus vías."
         if lista:
             texto += "\n" + "\n".join(l[:200] for l in lista[:5])
         notificar("🚧 Monitor iniciado", texto, 3, ["construction"])
@@ -262,10 +268,13 @@ def main():
             if iid not in actuales:
                 notificar("✅ Reabierto", desc, 3, ["white_check_mark"])
 
-    # NUEVO (routing): revisar viajes programados
     revisar_viajes(estado)
 
-    nuevo = {"inicializado": True, "cierres": actuales, "avisos": estado.get("avisos", {})}
+    nuevo = {
+        "inicializado": True,
+        "cierres": actuales,
+        "avisos": estado.get("avisos", {}),
+    }
     if nuevo != estado:
         with open(ARCHIVO, "w", encoding="utf-8") as f:
             json.dump(nuevo, f, ensure_ascii=False, indent=1)
