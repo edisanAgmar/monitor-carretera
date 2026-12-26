@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Monitor México–Pachuca</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #f1f5f9; --muted: #94a3b8;
+    --normal: #22c55e; --lento: #eab308; --bloqueado: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text);
+    padding: 16px; max-width: 720px; margin: 0 auto;
+  }
+  header { text-align: center; margin-bottom: 20px; }
+  h1 { font-size: 1.5rem; margin-bottom: 4px; }
+  .actualizado { color: var(--muted); font-size: 0.85rem; }
+  .estado {
+    display: inline-block; padding: 8px 18px; border-radius: 999px;
+    font-weight: 700; font-size: 1.1rem; margin: 12px 0;
+  }
+  .estado.normal { background: var(--normal); color: #052e16; }
+  .estado.lento { background: var(--lento); color: #422006; }
+  .estado.bloqueado { background: var(--bloqueado); color: #450a0a; }
+  .resumen {
+    background: var(--card); border-radius: 12px; padding: 16px;
+    line-height: 1.5; margin-bottom: 20px; border-left: 4px solid var(--lento);
+  }
+  .seccion { margin-bottom: 24px; }
+  .seccion h2 { font-size: 1rem; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; }
+  .card {
+    background: var(--card); border-radius: 12px; overflow: hidden;
+    margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  }
+  .card img { width: 100%; height: 170px; object-fit: cover; display: block; background: #334155; }
+  .card-body { padding: 14px; }
+  .card h3 { font-size: 1rem; margin-bottom: 6px; color: #fca5a5; }
+  .card p { font-size: 0.9rem; color: var(--muted); line-height: 1.4; }
+  .card a {
+    display: inline-block; margin-top: 10px; color: #38bdf8;
+    text-decoration: none; font-size: 0.9rem; font-weight: 600;
+  }
+  .viaje {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--card); border-radius: 10px; padding: 12px 16px; margin-bottom: 10px;
+  }
+  .viaje .nombre { font-weight: 600; }
+  .viaje .horas { font-size: 0.85rem; color: var(--muted); }
+  .viaje .tiempo { font-weight: 700; font-size: 1rem; }
+  .vacio { text-align: center; color: var(--muted); padding: 20px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚗 Monitor México–Pachuca</h1>
+  <div class="actualizado" id="actualizado">Cargando...</div>
+  <div id="estado" class="estado normal">...</div>
+</header>
+
+<div class="resumen" id="resumen">Cargando resumen...</div>
+
+<section class="seccion">
+  <h2>Tus viajes</h2>
+  <div id="viajes"></div>
+</section>
+
+<section class="seccion">
+  <h2>Incidentes activos</h2>
+  <div id="incidentes"></div>
+</section>
+
+<script>
+async function cargar() {
+  try {
+    const res = await fetch('reporte.json?t=' + Date.now());
+    const data = await res.json();
+    document.getElementById('actualizado').textContent = 'Actualizado: ' + data.actualizado;
+
+    const estadoEl = document.getElementById('estado');
+    estadoEl.className = 'estado ' + data.estado;
+    estadoEl.textContent = {
+      normal: '🟢 Tráfico normal',
+      lento: '🟡 Tráfico lento',
+      bloqueado: '🔴 Bloqueos importantes'
+    }[data.estado] || 'Estado desconocido';
+
+    document.getElementById('resumen').textContent = data.resumen_ia || 'Sin resumen disponible.';
+
+    const viajesEl = document.getElementById('viajes');
+    if (!data.viajes || !data.viajes.length) {
+      viajesEl.innerHTML = '<div class="vacio">Sin viajes configurados</div>';
+    } else {
+      viajesEl.innerHTML = data.viajes.map(v => `
+        <div class="viaje">
+          <div>
+            <div class="nombre">${v.nombre}</div>
+            <div class="horas">${v.salida} → ${v.llega}</div>
+          </div>
+          <div class="tiempo">${v.tiempo_min} min<br>
+            <span style="font-size:0.75rem;color:#fbbf24">+${v.retraso_min} min</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const incEl = document.getElementById('incidentes');
+    if (!data.incidentes || !data.incidentes.length) {
+      incEl.innerHTML = '<div class="vacio">Sin incidentes en el corredor 🎉</div>';
+    } else {
+      incEl.innerHTML = data.incidentes.map(i => `
+        <div class="card">
+          ${i.mapa_url ? `<img src="${i.mapa_url}" alt="Mapa del incidente" loading="lazy">` : ''}
+          <div class="card-body">
+            <h3>${i.titulo}</h3>
+            <p>${i.descripcion}${i.largo_m ? ` · tramo de ${i.largo_m} m` : ''}</p>
+            ${i.gmaps_url ? `<a href="${i.gmaps_url}" target="_blank">📍 Ver en Google Maps</a>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+  } catch (e) {
+    document.getElementById('resumen').textContent = 'No se pudo cargar el reporte. Intenta de nuevo en unos minutos.';
+    console.error(e);
+  }
+}
+cargar();
+setInterval(cargar, 60000);
+</script>
+</body>
+</html>
