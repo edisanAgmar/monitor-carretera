@@ -11,12 +11,13 @@ PROBAR = os.environ.get("PROBAR", "") == "true"
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-# Franja alrededor de la autopista México-Pachuca
+# Franja alrededor del corredor
 BBOX = "-99.15,19.45,-98.70,20.15"
 
 CATEGORIAS = {8, 7}   # 8 = carretera cerrada, 7 = carril cerrado
 ARCHIVO = "estado.json"
 ARCHIVO_USUARIOS = "usuarios.json"
+ARCHIVO_EXCLUIR = "excluir.json"
 
 # Zona horaria de México Centro (UTC-6)
 TZ = timezone(timedelta(hours=-6))
@@ -38,12 +39,37 @@ PALABRAS = [
     "85d",
 ]
 
-# Calles/zonas que NO te interesan (falsos positivos que vayas detectando)
-EXCLUIR = [
+# Lista por defecto si excluir.json no existe o falla
+EXCLUIR_DEFAULT = [
     "miguel hidalgo",
+    "tepojaco",
+    "tizayuca",
+    "san josé",
+    "don antonio",
+    "fuentes de tizayuca",
+    "haciendas de tizayuca",
+    "davivir",
+    "zacacalco",
+    "cydecsa",
 ]
 
 # =================================================
+
+
+def cargar_excluir():
+    """Lee la lista de exclusión desde excluir.json."""
+    try:
+        with open(ARCHIVO_EXCLUIR, encoding="utf-8") as f:
+            data = json.load(f)
+            lista = data.get("excluir", [])
+            if isinstance(lista, list) and lista:
+                return [str(x).lower().strip() for x in lista]
+    except Exception:
+        pass
+    return EXCLUIR_DEFAULT
+
+
+EXCLUIR = cargar_excluir()
 
 
 def coincide(inc):
@@ -54,17 +80,22 @@ def coincide(inc):
     eventos = " ".join(e.get("description", "") for e in p.get("events", [])).lower()
     todo = f"{texto} {eventos}"
 
+    # Primero: si está en la lista de exclusión, fuera
     if any(x in todo for x in EXCLUIR):
         return False
+    # Después: si el número de carretera coincide
     if any(v in vias for v in VIAS_INTERES):
         return True
+    # Finalmente: palabras clave
     return any(pal in todo for pal in PALABRAS)
 
 
 def coincide_texto(texto):
     """Para los cierres ya guardados en estado.json (strings)."""
     t = texto.lower()
-    return any(p in t for p in PALABRAS) and not any(x in t for x in EXCLUIR)
+    if any(x in t for x in EXCLUIR):
+        return False
+    return any(p in t for p in PALABRAS)
 
 
 def notificar_telegram(titulo, mensaje):
